@@ -6,6 +6,7 @@ from typing import Optional
 
 import typer
 import yaml
+from pydantic import ValidationError
 
 from matcha.config import CharacterConfig, PoseOverride
 from matcha.disclosure import build_disclosure_document
@@ -91,10 +92,63 @@ consistency_denoise: 1.0
 # Same-face lock (--backend vnccs): Character Cloner from a sandbox copy
 # of an approved sprite. Echo hand-copies the live PNG into refs/.
 # Never a LOVE32 path. Text-only Character Creator is fallback.
+# NOTE: --backend vnccs is EXPERIMENTAL (2026-12-10) — this 3.0 graph
+# has no successful live run of its own (Dec 10 run failed at PoseStudio);
+# the Dec 11 live pass used the 3.4.5 bypass in PR #7. It fails preflight
+# on Apple Silicon MPS by design.
 # reference: ./refs/your_character_neutral.png
 
 output_dir: ./output
 """
+
+
+def _load_yaml_mapping(path: Path) -> dict:
+    """Read a character YAML and return its mapping.
+
+    Malformed YAML, an empty file, or a non-mapping document exits with
+    a friendly message instead of a raw traceback.
+    """
+    try:
+        with open(path) as f:
+            data = yaml.safe_load(f)
+    except yaml.YAMLError as e:
+        typer.echo(f"Could not read {path} as YAML: {e}", err=True)
+        raise typer.Exit(1)
+    except OSError as e:
+        typer.echo(f"Could not read {path}: {e}", err=True)
+        raise typer.Exit(1)
+    if data is None:
+        typer.echo(
+            f"{path} is empty — it must define a character "
+            "(name, description, poses).",
+            err=True,
+        )
+        raise typer.Exit(1)
+    if not isinstance(data, dict):
+        typer.echo(
+            f"{path} must be a YAML mapping (name / description / poses), "
+            f"not {type(data).__name__}.",
+            err=True,
+        )
+        raise typer.Exit(1)
+    return data
+
+
+def _character_config_from_yaml(path: Path) -> CharacterConfig:
+    """Load a CharacterConfig, or exit(1) with a friendly validation
+    summary instead of a raw Pydantic traceback."""
+    try:
+        return CharacterConfig(**_load_yaml_mapping(path))
+    except ValidationError as e:
+        details = "; ".join(
+            f"{'.'.join(map(str, err['loc']))}: {err['msg']}"
+            for err in e.errors()
+        )
+        typer.echo(f"Invalid character config in {path}: {details}", err=True)
+        raise typer.Exit(1)
+    except ValueError as e:
+        typer.echo(f"Invalid character config in {path}: {e}", err=True)
+        raise typer.Exit(1)
 
 
 def parse_poses_flag(
@@ -351,7 +405,10 @@ def character(
         "--backend",
         help=(
             "txt2img = trusted first-success KSampler path (prompt+seed, "
-            "not a same-face lock). vnccs = queue real VNCCS 3.0 nodes. "
+            "not a same-face lock). vnccs = queue real VNCCS 3.0 nodes "
+            "(EXPERIMENTAL — this 3.0 graph has no successful live run "
+            "of its own; the Dec 11 live pass used the 3.4.5 bypass in "
+            "PR #7; fails preflight on Apple Silicon MPS). "
             "Same-face lock is Character Cloner from --reference / YAML "
             "reference:. Character Creator from text is fallback. "
             "Missing VNCCS nodes are an error — no silent txt2img fallback."
@@ -387,10 +444,7 @@ def character(
         typer.echo(f"Config not found: {config}", err=True)
         raise typer.Exit(1)
 
-    with open(config) as f:
-        data = yaml.safe_load(f)
-
-    char_config = CharacterConfig(**data)
+    char_config = _character_config_from_yaml(config)
     if checkpoint:
         char_config.checkpoint = checkpoint
     if lora:
@@ -483,6 +537,7 @@ def character(
     typer.echo(f"LoRA: {char_config.lora or '(none)'}")
     typer.echo(f"Seed: {run_seed} (shared across poses; retries offset)")
     if backend_key == "vnccs":
+        typer.echo(vnccs.VNCCS_EXPERIMENTAL_WARNING, err=True)
         if clone_ref is not None:
             typer.echo(
                 "Backend: vnccs — same-face lock is Character Cloner "
@@ -622,6 +677,18 @@ def character(
     out_dir.mkdir(parents=True, exist_ok=True)
 
     generator = ComfyUIGenerator(server_address=comfyui)
+
+    # Surface ComfyUI progress (was discarded): print each 10% bucket
+    # once per pose so a 15-25 min run shows it is alive, not hung.
+    _progress_bucket = {"v": -1}
+
+    def _on_progress(value: int, maximum: int, node=None) -> None:
+        if not maximum:
+            return
+        bucket = int(100 * value / maximum) // 10
+        if bucket != _progress_bucket["v"]:
+            _progress_bucket["v"] = bucket
+            typer.echo(f"  ComfyUI progress: {value}/{maximum} ({bucket * 10}%)")
     clone_filename = None
     if backend_key == "vnccs" and clone_ref is not None:
         refuse_love32_reference(clone_ref, "reference")
@@ -713,6 +780,7 @@ def character(
                         include_clothes=bool(
                             vnccs_status and vnccs_status.clothes_ok
                         ),
+                        on_progress=_on_progress,
                     )
                 else:
                     images = generator.generate(
@@ -736,6 +804,7 @@ def character(
                         ),
                         ip_adapter_file=char_config.ip_adapter_file,
                         clip_vision=char_config.clip_vision,
+                        on_progress=_on_progress,
                     )
                 raw = images[0]
                 try:
@@ -857,9 +926,9 @@ def character(
             work_paths.append(dest)
 
         typer.echo(f"Deploying to {project}...")
-        formatter = RenPyFormatter(project)
-        deployer = FilesystemDeployer(project)
         sub = "characters" if images_subdir is None else images_subdir
+        formatter = RenPyFormatter(project, images_subdir=sub)
+        deployer = FilesystemDeployer(project)
 
         formatted = formatter.format_batch(
             work_paths,
@@ -973,8 +1042,7 @@ def licenses_cmd(
         if not config.exists():
             typer.echo(f"Config not found: {config}", err=True)
             raise typer.Exit(1)
-        with open(config) as f:
-            data = yaml.safe_load(f) or {}
+        data = _load_yaml_mapping(config)
         if ckpt is None:
             ckpt = data.get("checkpoint")
         if lr is None and lora is None:
@@ -1037,8 +1105,7 @@ def disclose(
         if not config.exists():
             typer.echo(f"Config not found: {config}", err=True)
             raise typer.Exit(1)
-        with open(config) as f:
-            data = yaml.safe_load(f) or {}
+        data = _load_yaml_mapping(config)
         if char_name is None:
             char_name = data.get("display_name") or data.get("name")
         if ckpt is None:

@@ -1,20 +1,40 @@
 import json
 import random
+import time
 import uuid
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Optional
+from typing import Callable, Optional
 
 import websocket
 
 from matcha.errors import GenerationError
 
+# How long one queued prompt may run before Matcha gives up instead of
+# hanging forever (a 4-pose MPS run is ~15-25 min total, so one prompt
+# should never need anywhere near this). Override per-call via
+# wait_timeout= for tests / faster machines.
+DEFAULT_WAIT_TIMEOUT_SECONDS = 1800.0
+# HTTP reads that are not the long websocket wait (image/history fetches).
+DEFAULT_HTTP_TIMEOUT_SECONDS = 60.0
+# WebSocket recv() is polled in slices no longer than this, so the
+# deadline is checked regularly even while ComfyUI is silent.
+_WS_RECV_SLICE_SECONDS = 60.0
+
 
 class ComfyUIGenerator:
-    def __init__(self, server_address: str = "127.0.0.1:8188"):
+    def __init__(
+        self,
+        server_address: str = "127.0.0.1:8188",
+        *,
+        wait_timeout: float = DEFAULT_WAIT_TIMEOUT_SECONDS,
+        http_timeout: float = DEFAULT_HTTP_TIMEOUT_SECONDS,
+    ):
         self.server_address = server_address
         self.client_id = str(uuid.uuid4())
+        self.wait_timeout = wait_timeout
+        self.http_timeout = http_timeout
 
     def queue_prompt(self, prompt: dict) -> dict:
         p = {"prompt": prompt, "client_id": self.client_id}
@@ -26,12 +46,33 @@ class ComfyUIGenerator:
         )
         try:
             with urllib.request.urlopen(req, timeout=30) as resp:
-                return json.loads(resp.read())
+                parsed = json.loads(resp.read())
+        except urllib.error.HTTPError as e:
+            # HTTPError is a URLError subclass: catch it first, or a 400/500
+            # from ComfyUI would surface as a raw traceback / KeyError below.
+            detail = ""
+            try:
+                detail = e.read().decode("utf-8", "replace")[:500]
+            except Exception:
+                pass
+            raise GenerationError(
+                f"ComfyUI rejected the prompt (HTTP {e.code}) at "
+                f"{self.server_address}: {detail or e.reason}. "
+                "Check the checkpoint / node names in the YAML and the "
+                "ComfyUI server log."
+            ) from e
         except (urllib.error.URLError, OSError) as e:
             raise GenerationError(
                 f"Cannot reach ComfyUI at {self.server_address}: {e}. "
                 "Is the server still running?"
             ) from e
+        prompt_id = parsed.get("prompt_id")
+        if not prompt_id:
+            raise GenerationError(
+                f"ComfyUI accepted the prompt but returned no prompt_id: "
+                f"{str(parsed)[:500]}. Check the ComfyUI server log."
+            )
+        return parsed
 
     def upload_image(self, data: bytes, filename: str = "matcha_ref.png") -> str:
         """Upload PNG bytes to ComfyUI's input folder; return the server filename."""
@@ -62,7 +103,9 @@ class ComfyUIGenerator:
             method="POST",
         )
         try:
-            resp = json.loads(urllib.request.urlopen(req).read())
+            resp = json.loads(
+                urllib.request.urlopen(req, timeout=self.http_timeout).read()
+            )
         except Exception as e:
             raise GenerationError(f"Failed to upload reference image: {e}") from e
         name = resp.get("name")
@@ -73,16 +116,34 @@ class ComfyUIGenerator:
     def get_image(self, filename: str, subfolder: str, folder_type: str) -> bytes:
         data = {"filename": filename, "subfolder": subfolder, "type": folder_type}
         url_values = urllib.parse.urlencode(data)
-        with urllib.request.urlopen(
-            f"http://{self.server_address}/view?{url_values}"
-        ) as response:
-            return response.read()
+        try:
+            with urllib.request.urlopen(
+                f"http://{self.server_address}/view?{url_values}",
+                timeout=self.http_timeout,
+            ) as response:
+                return response.read()
+        except (urllib.error.URLError, OSError) as e:
+            raise GenerationError(
+                f"Failed to download generated image {filename} from "
+                f"ComfyUI at {self.server_address}: {e}. The prompt may "
+                "have finished but the server dropped the connection — "
+                "retry the pose."
+            ) from e
 
     def get_history(self, prompt_id: str) -> dict:
-        with urllib.request.urlopen(
-            f"http://{self.server_address}/history/{prompt_id}"
-        ) as response:
-            return json.loads(response.read())
+        try:
+            with urllib.request.urlopen(
+                f"http://{self.server_address}/history/{prompt_id}",
+                timeout=self.http_timeout,
+            ) as response:
+                return json.loads(response.read())
+        except (urllib.error.URLError, OSError) as e:
+            raise GenerationError(
+                f"Failed to read ComfyUI history for prompt {prompt_id} at "
+                f"{self.server_address}: {e}. The prompt may have "
+                "finished but the server dropped the connection — "
+                "retry the pose."
+            ) from e
 
     def build_workflow(
         self,
@@ -234,13 +295,28 @@ class ComfyUIGenerator:
         )
         return workflow
 
-    def _wait_for_completion(self, prompt_id: str) -> None:
+    def _wait_for_completion(
+        self,
+        prompt_id: str,
+        *,
+        timeout: Optional[float] = None,
+        on_progress: Optional[Callable[[int, int, Optional[str]], None]] = None,
+    ) -> None:
         """Block on the websocket until the prompt finishes.
 
         Raises GenerationError with the server's actual failure message on
         an execution_error frame — this is where 'Generated 0 images' used
         to silently swallow corrupt-checkpoint and bad-node failures.
+
+        The wait is bounded: ``timeout`` seconds (default
+        ``self.wait_timeout``, 30 min) after queueing, it raises
+        GenerationError instead of hanging forever. ComfyUI ``progress``
+        frames are surfaced via ``on_progress(value, max, node)`` instead
+        of being discarded, so a CLI/UI can show the run is alive.
         """
+        deadline = time.monotonic() + (
+            self.wait_timeout if timeout is None else timeout
+        )
         ws = websocket.WebSocket()
         try:
             ws.connect(
@@ -253,10 +329,44 @@ class ComfyUIGenerator:
             ) from e
         try:
             while True:
-                msg = ws.recv()
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise GenerationError(
+                        f"Timed out after {timeout if timeout is not None else self.wait_timeout:g}s "
+                        f"waiting for ComfyUI prompt {prompt_id} to finish. "
+                        "The server may be wedged (after heavy IP-Adapter "
+                        "runs, fully quit ComfyUI or reboot) or the prompt "
+                        "may still be queued — check the ComfyUI log, then "
+                        "retry the pose."
+                    )
+                try:
+                    ws.settimeout(min(remaining, _WS_RECV_SLICE_SECONDS))
+                    msg = ws.recv()
+                except websocket.WebSocketTimeoutException:
+                    continue  # silent slice: re-check the deadline
+                except websocket.WebSocketException as e:
+                    raise GenerationError(
+                        f"ComfyUI WebSocket closed while waiting for prompt "
+                        f"{prompt_id}: {e}. The server may have restarted "
+                        "or crashed — check the ComfyUI log, then retry."
+                    ) from e
                 if not isinstance(msg, str):
                     continue  # binary preview frames
-                data = json.loads(msg)
+                try:
+                    data = json.loads(msg)
+                except json.JSONDecodeError:
+                    continue  # ignore non-JSON frames
+                if data.get("type") == "progress" and on_progress is not None:
+                    d = data.get("data", {})
+                    try:
+                        on_progress(
+                            int(d.get("value", 0)),
+                            int(d.get("max", 0)),
+                            d.get("node"),
+                        )
+                    except (TypeError, ValueError):
+                        pass
+                    continue
                 if data.get("type") == "execution_error":
                     err = data.get("data", {})
                     if err.get("prompt_id") not in (None, prompt_id):
@@ -292,6 +402,8 @@ class ComfyUIGenerator:
         ip_adapter_weight: float = 0.65,
         ip_adapter_file: str = "ip-adapter_sd15.safetensors",
         clip_vision: str = "CLIP-ViT-H-14-laion2B-s32B-b79K.safetensors",
+        on_progress: Optional[Callable[[int, int, Optional[str]], None]] = None,
+        wait_timeout: Optional[float] = None,
     ) -> list[bytes]:
         init_name = None
         if init_image_bytes is not None and denoise < 1.0:
@@ -325,7 +437,9 @@ class ComfyUIGenerator:
         queued = self.queue_prompt(workflow)
         prompt_id = queued["prompt_id"]
 
-        self._wait_for_completion(prompt_id)
+        self._wait_for_completion(
+            prompt_id, timeout=wait_timeout, on_progress=on_progress
+        )
 
         return self._images_from_history(prompt_id, prefer_node="14")
 
@@ -334,6 +448,8 @@ class ComfyUIGenerator:
         workflow: dict,
         *,
         prefer_node: str = "14",
+        on_progress: Optional[Callable[[int, int, Optional[str]], None]] = None,
+        wait_timeout: Optional[float] = None,
     ) -> list[bytes]:
         """Queue an already-built ComfyUI API prompt graph and collect PNGs.
 
@@ -343,7 +459,9 @@ class ComfyUIGenerator:
         """
         queued = self.queue_prompt(workflow)
         prompt_id = queued["prompt_id"]
-        self._wait_for_completion(prompt_id)
+        self._wait_for_completion(
+            prompt_id, timeout=wait_timeout, on_progress=on_progress
+        )
         return self._images_from_history(prompt_id, prefer_node=prefer_node)
 
     def _images_from_history(

@@ -26,9 +26,9 @@ class CharacterConfig(BaseModel):
     silently degrades output).
     """
 
-    name: str
-    description: str
-    poses: list[str]
+    name: str = Field(min_length=1)
+    description: str = Field(min_length=1)
+    poses: list[str] = Field(min_length=1)
     # Look-sheet extras keyed by pose name. Also accepted inline on each
     # poses: entry as a mapping with a name: key (normalized below).
     pose_overrides: dict[str, PoseOverride] = Field(default_factory=dict)
@@ -104,6 +104,12 @@ class CharacterConfig(BaseModel):
         if not isinstance(data, dict):
             return data
         poses = data.get("poses") or []
+        if not poses:
+            raise ValueError(
+                "poses must contain at least one pose — an empty poses: "
+                "list used to pass validation and crash later on poses[0] "
+                "during deploy."
+            )
         overrides: dict[str, Any] = dict(data.get("pose_overrides") or {})
         names: list[str] = []
         for item in poses:

@@ -304,7 +304,7 @@ class TestVNCCSBackendFlag:
         )
         queued = []
 
-        def fake_workflow(self, workflow, prefer_node="14"):
+        def fake_workflow(self, workflow, prefer_node="14", **kwargs):
             queued.append(workflow)
             return [make_cel_sprite()]
 
@@ -344,7 +344,7 @@ class TestVNCCSBackendFlag:
         cfg = _write_char_yaml(tmp_path / "char.yaml", ["idle"])
         queued = []
 
-        def fake_workflow(self, workflow, prefer_node="14"):
+        def fake_workflow(self, workflow, prefer_node="14", **kwargs):
             queued.append(workflow)
             return [make_cel_sprite()]
 
@@ -503,7 +503,7 @@ class TestVNCCSBackendFlag:
         cfg = _write_char_yaml(tmp_path / "char.yaml", ["idle"])
         queued = []
 
-        def fake_workflow(self, workflow, prefer_node="14"):
+        def fake_workflow(self, workflow, prefer_node="14", **kwargs):
             queued.append(workflow)
             return [make_cel_sprite()]
 

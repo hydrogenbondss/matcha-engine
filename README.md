@@ -98,7 +98,7 @@ output. Matcha defaults keep you safe; **do not turn them on** locally:
 | `consistency_denoise` | `1.0` (off) | Below `1.0` → glitched frames — leave off |
 | `ip_adapter_weight` | `0` (off) | IPA → noise/corruption on MPS — leave off. **Not** the same-face path. |
 | LoRA clip strength | forced `0` by Matcha | Non-zero clip → half-static PNGs |
-| `--backend vnccs` | opt-in | Same-face lock = **Character Cloner** from a sandbox `--reference`. Requires VNCCS + Utils + CUDA-ish companions. **Fails preflight on MPS** unless `--vnccs-allow-mps`. Not txt2img. |
+| `--backend vnccs` | opt-in, **EXPERIMENTAL** | Same-face lock = **Character Cloner** from a sandbox `--reference`. Requires VNCCS + Utils + CUDA-ish companions. **Fails preflight on MPS** unless `--vnccs-allow-mps`. Not txt2img. **This 3.0 graph has no successful live run of its own** (Dec 10 run failed at PoseStudio); the Dec 11 live pass (3/3 poses + 1 clothes pose, RunPod RTX 4090) used the 3.4.5 bypass in PR #7. |
 
 Start ComfyUI with these flags (adjust the path if your install is not
 `~/ComfyUI`). **Do not** pass `--force-fp16` — it produces solid black PNGs:
@@ -131,6 +131,17 @@ kill an in-flight pose. If a run dies mid-batch, already-accepted PNGs stay
 on disk (see **Partial runs** below).
 
 ## Same-face lock = VNCCS Character Cloner (not prompt+seed)
+
+> **EXPERIMENTAL (2026-12-10): `--backend vnccs` in this 3.0 form has
+> no successful live run of its own.** It was built from the VNCCS 3.0
+> wiki node map; the Dec 10 RunPod run failed at PoseStudio live capture,
+> and it fails preflight on Apple Silicon MPS by design. The Dec 11
+> re-test passed 3/3 poses + 1 clothes pose on a RunPod RTX 4090 using
+> the 3.4.5 bypass in PR #7, which supersedes this code. Do not present
+> this 3.0 form as the working same-face lock. A Step 2 clothes-graph
+> failure now fails loudly instead of silently returning Step 1 images.
+> Until the 3.4.5 fix lands, the honest same-face story is: prompt+seed
+> is not a lock, and the lock itself is unproven in this form.
 
 [VNCCS](https://github.com/AHEKOT/ComfyUI_VNCCS) (MIT) is the character
 consistency engine. Matcha does **not** compete with it on generation —
