@@ -92,8 +92,9 @@ consistency_denoise: 1.0
 # Same-face lock (--backend vnccs): Character Cloner from a sandbox copy
 # of an approved sprite. Echo hand-copies the live PNG into refs/.
 # Never a LOVE32 path. Text-only Character Creator is fallback.
-# NOTE: --backend vnccs is EXPERIMENTAL (2026-12-10) — no successful live
-# run has been recorded; it fails preflight on Apple Silicon MPS by design.
+# NOTE: --backend vnccs is EXPERIMENTAL (2026-12-11) — one live RunPod
+# re-test passed 3/3 poses + 1 clothes pose (RTX 4090, VNCCS 3.4.5);
+# it fails preflight on Apple Silicon MPS by design.
 # reference: ./refs/your_character_neutral.png
 
 output_dir: ./output
@@ -403,9 +404,10 @@ def character(
         "--backend",
         help=(
             "txt2img = trusted first-success KSampler path (prompt+seed, "
-            "not a same-face lock). vnccs = queue real VNCCS 3.0 nodes "
-            "(EXPERIMENTAL — no successful live run recorded as of "
-            "2026-12-10; fails preflight on Apple Silicon MPS). "
+            "not a same-face lock). vnccs = queue real VNCCS 3.4 nodes "
+            "(EXPERIMENTAL — one live RunPod re-test passed 3/3 poses + "
+            "1 clothes pose on 2026-12-11; fails preflight on Apple "
+            "Silicon MPS). "
             "Same-face lock is Character Cloner from --reference / YAML "
             "reference:. Character Creator from text is fallback. "
             "Missing VNCCS nodes are an error — no silent txt2img fallback."
@@ -431,8 +433,19 @@ def character(
         "--vnccs-allow-mps",
         help=(
             "Queue real VNCCS nodes on Apple Silicon MPS anyway. "
-            "Does not fall back to txt2img. GGUF / Impact / SAM may "
+            "Does not fall back to txt2img. QI2 / Impact / SAM may "
             "still fail at runtime."
+        ),
+    ),
+    vnccs_comfyui_dir: Optional[Path] = typer.Option(
+        None,
+        "--vnccs-comfyui-dir",
+        help=(
+            "Local ComfyUI root (same machine as this CLI). When given "
+            "with --backend vnccs, Matcha creates any missing VNCCS "
+            "costumes for the run's poses before Step 2 (see "
+            "`matcha vnccs-setup`). Without it, a missing costume "
+            "fails Step 2 loudly instead."
         ),
     ),
 ):
@@ -610,6 +623,20 @@ def character(
                 require_cloner=clone_ref is not None,
                 allow_mps=vnccs_allow_mps,
             )
+            # Fresh-pod gap (Dec 11 re-test, run 1 failed 0/3 on this):
+            # the Cloner hardcodes the SeedVR2 upscaler, which the
+            # Control Center does not offer. A listed absence fails
+            # here; a server that cannot be asked via the API only warns.
+            seedvr2 = preflight.validate_seedvr2(comfyui)
+            if seedvr2.unknown:
+                typer.echo(
+                    "WARNING: could not verify the SeedVR2 upscaler files "
+                    "on this server (UNETLoader/VAELoader not listed via "
+                    "the API). If the run fails with a missing upscaler "
+                    "model, see `matcha vnccs-setup` for the exact "
+                    "download.",
+                    err=True,
+                )
     except PreflightError as e:
         typer.echo(f"Preflight failed: {e}", err=True)
         raise typer.Exit(1)
@@ -630,7 +657,7 @@ def character(
             )
         if vnccs_status.device == "mps":
             typer.echo(
-                "WARNING: Apple Silicon MPS — VNCCS 3.0 GGUF / Impact / "
+                "WARNING: Apple Silicon MPS — VNCCS 3.4 QI2 / Impact / "
                 "SAM are CUDA-oriented and may fail at runtime. This is "
                 "still the VNCCS graph, not txt2img.",
                 err=True,
@@ -658,9 +685,9 @@ def character(
                 typer.echo(
                     "Next (same-face): generate with --backend vnccs "
                     "and this sandbox reference (Character Cloner). "
-                    "Keep the ComfyUI tab open if you want Pose Studio's "
-                    "WebGL captures; otherwise Matcha injects headless "
-                    "pose plates."
+                    "Headless: Matcha uploads a pose plate and feeds it "
+                    "straight to the VNCCS generator — no browser tab "
+                    "needed (Pose Studio is UI-only in VNCCS 3.4.5)."
                 )
             else:
                 typer.echo(
@@ -672,6 +699,20 @@ def character(
 
     out_dir = Path(char_config.output_dir).expanduser()
     out_dir.mkdir(parents=True, exist_ok=True)
+
+    if backend_key == "vnccs" and vnccs_comfyui_dir is not None:
+        # Fresh-pod gap (Dec 11 re-test, run 2 failed 0/3 on this):
+        # ClothesDesigner needs each pose's costume to exist before
+        # Step 2. Only possible when Matcha runs on the same machine
+        # as ComfyUI — a remote server has no API for it.
+        ensured = vnccs.ensure_costumes_for_poses(
+            vnccs_comfyui_dir, char_config, run_poses
+        )
+        if ensured:
+            typer.echo(
+                "VNCCS costumes ensured under "
+                f"{vnccs_comfyui_dir}: {', '.join(ensured)}"
+            )
 
     generator = ComfyUIGenerator(server_address=comfyui)
 
@@ -1151,6 +1192,116 @@ def setup(
     from matcha.setup import run_setup
 
     raise typer.Exit(run_setup(comfyui, checkpoint))
+
+
+@app.command("vnccs-setup")
+def vnccs_setup_cmd(
+    config: Path = typer.Argument(..., help="Path to character YAML config"),
+    comfyui_dir: Optional[Path] = typer.Option(
+        None,
+        "--comfyui-dir",
+        help="Local ComfyUI root (default: ~/ComfyUI if it exists, else ./ComfyUI)",
+    ),
+    comfyui: str = typer.Option(
+        "127.0.0.1:8188", "--comfyui", help="ComfyUI server address (SeedVR2 API check; skipped if unreachable)"
+    ),
+):
+    """Fresh-pod setup for --backend vnccs: check SeedVR2 + costumes.
+
+    Checks only, except creating missing costume dirs + config entries
+    (the one fix Matcha can do locally). No downloads: the SeedVR2
+    files are 3.9 GB total, so a missing file prints the exact download
+    instead of silently fetching it. Run this on the ComfyUI machine
+    before a first VNCCS run on a fresh pod — it catches the two gaps
+    that killed runs 1 and 2 of the Dec 11 RunPod re-test.
+    """
+    char_config = _character_config_from_yaml(config)
+    root = comfyui_dir
+    if root is None:
+        home = Path.home() / "ComfyUI"
+        root = home if home.is_dir() else Path("ComfyUI")
+    root = root.expanduser()
+    if not root.is_dir():
+        typer.echo(
+            f"ComfyUI root not found: {root}. Pass --comfyui-dir <path> "
+            "to the ComfyUI install on this machine.",
+            err=True,
+        )
+        raise typer.Exit(1)
+
+    # (a) SeedVR2 upscaler files on disk.
+    from matcha.vnccs import (
+        SEEDVR2_DOWNLOAD_HINT,
+        SEEDVR2_UPSCALER_BYTES,
+        SEEDVR2_UPSCALER_DIR,
+        SEEDVR2_UPSCALER_FILE,
+        SEEDVR2_VAE_BYTES,
+        SEEDVR2_VAE_DIR,
+        SEEDVR2_VAE_FILE,
+    )
+
+    missing_seedvr2: list[str] = []
+    for rel_dir, filename, expected in (
+        (SEEDVR2_UPSCALER_DIR, SEEDVR2_UPSCALER_FILE, SEEDVR2_UPSCALER_BYTES),
+        (SEEDVR2_VAE_DIR, SEEDVR2_VAE_FILE, SEEDVR2_VAE_BYTES),
+    ):
+        path = root / rel_dir / filename
+        if not path.is_file():
+            missing_seedvr2.append(filename)
+            continue
+        size = path.stat().st_size
+        if size < expected // 2:
+            typer.echo(
+                f"WARNING: {path} is only {size} bytes "
+                f"(expected ~{expected}) — likely a partial download.",
+                err=True,
+            )
+            missing_seedvr2.append(filename)
+    if missing_seedvr2:
+        typer.echo(
+            "SeedVR2 upscaler files missing: " + ", ".join(missing_seedvr2),
+            err=True,
+        )
+        typer.echo(SEEDVR2_DOWNLOAD_HINT, err=True)
+    else:
+        typer.echo("SeedVR2 upscaler files present on disk.")
+
+    # (b) SeedVR2 via the API too, when the server answers — a second
+    # opinion that also catches a file in the wrong folder.
+    try:
+        status = preflight.validate_seedvr2(comfyui)
+        if status.unknown:
+            typer.echo(
+                "SeedVR2 API check: server did not list UNETLoader/VAELoader "
+                "— disk check above is the authority."
+            )
+        else:
+            typer.echo("SeedVR2 API check: files listed by the server.")
+    except PreflightError as e:
+        if "Cannot reach ComfyUI" in str(e):
+            typer.echo(
+                "SeedVR2 API check skipped: server unreachable — "
+                "disk check above is the authority."
+            )
+        else:
+            typer.echo(f"SeedVR2 API check failed: {e}", err=True)
+            if not missing_seedvr2:
+                missing_seedvr2.append("api-listed")
+
+    # (c) Costumes for every pose in the YAML.
+    ensured = vnccs.ensure_costumes_for_poses(root, char_config, char_config.poses)
+    if ensured:
+        typer.echo(
+            "Costumes ensured: "
+            + ", ".join(ensured)
+            + f" (under {root}/output/VNCCS/Characters/{char_config.name}/Sprites/)"
+        )
+    else:
+        typer.echo("No poses with outfits — no costumes to ensure.")
+
+    if missing_seedvr2:
+        raise typer.Exit(1)
+    typer.echo("vnccs-setup OK — ready for --backend vnccs.")
 
 
 @app.command()

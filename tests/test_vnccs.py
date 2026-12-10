@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from unittest import mock
 
@@ -13,6 +14,7 @@ from matcha.cli import app
 from matcha.config import CharacterConfig
 from matcha.errors import PreflightError
 from matcha.vnccs import (
+    DEFAULT_CONTROL_CENTER_STATE,
     INSTALL_HINT,
     MPS_VNCCS_HINT,
     NODE_CHARACTER_CLONE_GENERATOR,
@@ -22,12 +24,14 @@ from matcha.vnccs import (
     NODE_CLOTHES_DESIGNER,
     NODE_CLOTHES_GENERATOR,
     NODE_CONTROL_CENTER,
+    NODE_LOAD_IMAGE,
     NODE_POSE_STUDIO,
     REFERENCE_COPY_HINT,
     build_step1_cloner_prompt,
     build_step1_creator_prompt,
     build_step2_clothes_prompt,
     character_info_from_config,
+    lighting_prompt_for_pose,
     workflow_class_types,
 )
 
@@ -98,7 +102,9 @@ class TestVNCCSPreflight:
                 preflight.validate_vnccs("127.0.0.1:8188")
         text = str(exc.value)
         assert NODE_CONTROL_CENTER in text
-        assert NODE_POSE_STUDIO in text
+        # 3.4.5: PoseStudio is UI-only and no longer a preflight
+        # requirement — the missing-nodes error must not demand it.
+        assert NODE_POSE_STUDIO not in text
         assert "ComfyUI Manager" in text
         assert "will not silently fall back" in text
         assert "prompt+seed" in text
@@ -179,7 +185,10 @@ class TestVNCCSWorkflow:
         types = workflow_class_types(wf)
         assert NODE_CONTROL_CENTER in types
         assert NODE_CHARACTER_CREATOR in types
-        assert NODE_POSE_STUDIO in types
+        # 3.4.5 headless: pose plate is a LoadImage, not PoseStudio —
+        # PoseStudio always demands a live browser capture under the API.
+        assert NODE_LOAD_IMAGE in types
+        assert NODE_POSE_STUDIO not in types
         assert NODE_CHARACTER_GENERATOR in types
         assert "SaveImage" in types
         # The old txt2img graph is CheckpointLoaderSimple + KSampler.
@@ -191,41 +200,55 @@ class TestVNCCSWorkflow:
         assert gen["inputs"]["pipe"] == ["812", 0]
         assert gen["inputs"]["poses"] == ["703", 0]
         assert gen["inputs"]["character"] == ["797", 0]
+        # The lighting prompt is a literal string now (was PoseStudio's
+        # lighting_prompt output link). Pose/outfit wording lives here,
+        # not in the persisted character_info.
+        assert "Draw character from image2" in gen["inputs"]["prompt"]
+        assert "cigarette" in gen["inputs"]["prompt"]
+        assert "olive henley" in gen["inputs"]["prompt"]
         creator = wf["797"]
         payload = creator["inputs"]["widget_data"]
         assert "kite_male" in payload
         assert "buzz cut" in payload
-        assert "olive henley" in payload
-        pose_data = wf["703"]["inputs"]["pose_data"]
-        assert "captured_images" in pose_data
-        assert "Draw character from image2" in pose_data
+        assert "olive henley" not in payload
+        plate = wf["703"]
+        assert plate["class_type"] == NODE_LOAD_IMAGE
+        assert plate["inputs"]["image"] == "matcha_vnccs_pose.png"
 
     def test_cloner_graph_uses_character_cloner_not_ipa(self):
         cfg = _kite_cfg()
         wf = build_step1_cloner_prompt(
-            cfg, "neutral", "ref.png", seed=1
+            cfg, "neutral", "ref.png", seed=1, pose_filename="plate_neutral.png"
         )
         types = workflow_class_types(wf)
         assert NODE_CHARACTER_CLONER in types
         assert NODE_CHARACTER_CLONE_GENERATOR in types
         assert NODE_CONTROL_CENTER in types
-        assert NODE_POSE_STUDIO in types
+        assert NODE_LOAD_IMAGE in types
+        assert NODE_POSE_STUDIO not in types
         assert "IPAdapterAdvanced" not in types
         assert "IPAdapterModelLoader" not in types
         assert wf["774"]["inputs"]["widget_data"]
         assert "ref.png" in wf["774"]["inputs"]["widget_data"]
+        assert wf["761"]["inputs"]["image"] == "plate_neutral.png"
+        assert wf["776"]["inputs"]["poses"] == ["761", 0]
+        assert "Draw character from image2" in wf["776"]["inputs"]["prompt"]
 
     def test_clothes_graph_uses_clothes_designer(self):
         cfg = _kite_cfg()
         wf = build_step2_clothes_prompt(
-            cfg, "neutral", "charcoal shirt, dark buckle apron"
+            cfg, "neutral", "charcoal shirt, dark buckle apron",
+            pose_filename="plate_neutral.png",
         )
         types = workflow_class_types(wf)
         assert NODE_CLOTHES_DESIGNER in types
         assert NODE_CLOTHES_GENERATOR in types
         assert NODE_CONTROL_CENTER in types
-        assert NODE_POSE_STUDIO in types
+        assert NODE_LOAD_IMAGE in types
+        assert NODE_POSE_STUDIO not in types
         assert "KSampler" not in types
+        assert wf["728"]["inputs"]["image"] == "plate_neutral.png"
+        assert wf["751"]["inputs"]["poses"] == ["728", 0]
 
     def test_kite_identity_maps_to_creator_fields(self):
         info = character_info_from_config(_kite_cfg(), pose="smoking")
@@ -235,7 +258,33 @@ class TestVNCCSWorkflow:
         assert "orange" in info["eyes"] or "eye" in info["eyes"]
         assert "tan" in info["skin_color"]
         assert info["nsfw"] is False
-        assert "cigarette" in info["additional_details"]
+        # 3.4.5 fix: per-pose wording must NOT leak into the registered
+        # character config — the Cloner node persists character_info, so
+        # pose/outfit text would rewrite the stored config per pose.
+        # It lives in the generator lighting prompt instead.
+        assert "cigarette" not in info["additional_details"]
+        assert "cigarette" in lighting_prompt_for_pose(_kite_cfg(), "smoking")
+        # Identity is stable across poses: same details for any pose.
+        assert character_info_from_config(
+            _kite_cfg(), pose="neutral"
+        )["additional_details"] == info["additional_details"]
+
+    def test_control_center_selects_qi2_not_gguf(self):
+        # 3.4.5 rejects the old GGUF model outright ("QIE2511 is no
+        # longer supported. Select a QI2 model in Control Center.").
+        state = DEFAULT_CONTROL_CENTER_STATE
+        assert state["selected_model"] == "Qwen Image 2.1 INT8 ConvRot"
+        assert state["selected_type"] == "unet"
+        assert state["active_kind"] == "QI2"
+        assert state["selected_models"] == {
+            "QI2:unet": "Qwen Image 2.1 INT8 ConvRot"
+        }
+        assert "2511" not in json.dumps(state)
+        wf = build_step1_creator_prompt(_kite_cfg(), "neutral", seed=1)
+        cc_state = json.loads(wf["812"]["inputs"]["node_state"])
+        assert cc_state["selected_model"] == "Qwen Image 2.1 INT8 ConvRot"
+        assert cc_state["model_params_by_kind"]["QI2"]["steps"] == 20
+        assert cc_state["model_params_by_kind"]["QI2"]["cfg"] == 8.0
 
 
 class TestVNCCSBackendFlag:
@@ -513,6 +562,9 @@ class TestVNCCSBackendFlag:
             "matcha.generators.comfyui.ComfyUIGenerator.generate_workflow",
             fake_workflow,
         ), mock.patch(
+            "matcha.generators.comfyui.ComfyUIGenerator.upload_image",
+            return_value="uploaded_pose.png",
+        ), mock.patch(
             "matcha.generators.comfyui.ComfyUIGenerator.generate",
             side_effect=AssertionError("txt2img generate must not run"),
         ):
@@ -526,6 +578,9 @@ class TestVNCCSBackendFlag:
         types = workflow_class_types(queued[0])
         assert NODE_CHARACTER_CREATOR in types
         assert NODE_CHARACTER_GENERATOR in types
-        assert NODE_POSE_STUDIO in types
+        # 3.4.5 headless: LoadImage pose plate, no PoseStudio.
+        assert NODE_LOAD_IMAGE in types
+        assert NODE_POSE_STUDIO not in types
+        assert queued[0]["703"]["inputs"]["image"] == "uploaded_pose.png"
         assert NODE_CHARACTER_CLONER not in types
         assert (tmp_path / "out" / "kite_male_idle.png").exists()
