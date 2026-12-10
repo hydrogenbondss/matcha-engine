@@ -27,14 +27,17 @@ https://github.com/AHEKOT/ComfyUI_VNCCS/wiki/Technical-Workflow-Node-Map
 https://github.com/AHEKOT/ComfyUI_VNCCS/wiki/Installation-and-Updates
 https://github.com/AHEKOT/ComfyUI_VNCCS_Utils
 
-Status: EXPERIMENTAL (2026-12-10). No successful live VNCCS run has been
-recorded anywhere in this repo — no CUDA ComfyUI was available to test
-against, and the backend fails preflight on Apple Silicon MPS by design.
-Treat --backend vnccs as unproven until one real run produces viewable
-sprites on a CUDA box. In particular the Step 2 clothes graph and the
-stick-figure pose plates injected into Pose Studio are unverified
-assumptions. A Step 2 failure now raises instead of silently returning
-Step 1 images (see generate_pose).
+Status: EXPERIMENTAL (2026-12-10). This 3.0-based graph has no
+successful live run of its own — the Dec 10 RunPod run failed at
+PoseStudio ("Live capture timed out"). A Dec 11 re-test of the
+successor 3.4.5 bypass (PR #7: LoadImage pose plate, QI2 model)
+passed 3/3 poses + 1 clothes pose on a RunPod RTX 4090, and that
+fix supersedes this code. Treat --backend vnccs as unproven in
+this form until the 3.4.5 fix lands. In particular the Step 2
+clothes graph and the stick-figure pose plates injected into Pose
+Studio are unverified assumptions in this version. A Step 2
+failure now raises instead of silently returning Step 1 images
+(see generate_pose).
 """
 
 from __future__ import annotations
@@ -82,12 +85,14 @@ ID_CLOTHES_DESIGNER = "753"
 ID_CLOTHES_POSE = "728"
 ID_CLOTHES_GENERATOR = "751"
 
-# Shown whenever --backend vnccs is used: this backend is unproven.
-# Do not present it as the working same-face lock until a live run exists.
+# Shown whenever --backend vnccs is used: this backend is unproven
+# in its 3.0 form. The Dec 11 live pass used the successor 3.4.5
+# bypass (PR #7), not this code.
 VNCCS_EXPERIMENTAL_WARNING = """\
-EXPERIMENTAL: --backend vnccs has no recorded successful live run
-(as of 2026-12-10). It was built from the VNCCS 3.0 wiki node map and
-has never produced viewable sprites on any GPU in this repo. It fails
+EXPERIMENTAL: --backend vnccs (3.0 graph) has no successful live run
+of its own — the Dec 10 run failed at PoseStudio live capture. The
+Dec 11 re-test passed 3/3 poses + 1 clothes pose on a RunPod RTX 4090
+using the 3.4.5 bypass in PR #7, which supersedes this code. It fails
 preflight on Apple Silicon MPS by design — use a CUDA ComfyUI. If the
 Step 2 clothes graph fails, the run now fails loudly instead of
 silently returning Step 1 images.

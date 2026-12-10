@@ -92,8 +92,10 @@ consistency_denoise: 1.0
 # Same-face lock (--backend vnccs): Character Cloner from a sandbox copy
 # of an approved sprite. Echo hand-copies the live PNG into refs/.
 # Never a LOVE32 path. Text-only Character Creator is fallback.
-# NOTE: --backend vnccs is EXPERIMENTAL (2026-12-10) — no successful live
-# run has been recorded; it fails preflight on Apple Silicon MPS by design.
+# NOTE: --backend vnccs is EXPERIMENTAL (2026-12-10) — this 3.0 graph
+# has no successful live run of its own (Dec 10 run failed at PoseStudio);
+# the Dec 11 live pass used the 3.4.5 bypass in PR #7. It fails preflight
+# on Apple Silicon MPS by design.
 # reference: ./refs/your_character_neutral.png
 
 output_dir: ./output
@@ -404,8 +406,9 @@ def character(
         help=(
             "txt2img = trusted first-success KSampler path (prompt+seed, "
             "not a same-face lock). vnccs = queue real VNCCS 3.0 nodes "
-            "(EXPERIMENTAL — no successful live run recorded as of "
-            "2026-12-10; fails preflight on Apple Silicon MPS). "
+            "(EXPERIMENTAL — this 3.0 graph has no successful live run "
+            "of its own; the Dec 11 live pass used the 3.4.5 bypass in "
+            "PR #7; fails preflight on Apple Silicon MPS). "
             "Same-face lock is Character Cloner from --reference / YAML "
             "reference:. Character Creator from text is fallback. "
             "Missing VNCCS nodes are an error — no silent txt2img fallback."
