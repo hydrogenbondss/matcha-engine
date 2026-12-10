@@ -10,39 +10,55 @@ class RenPyFormatter:
     explicit definitions instead so the mapping is visible and editable.
     """
 
-    # Convention: full sprites → images/characters/<name>_<pose>.png
-    # Side portraits → images/characters/<name>_<pose>_side.png
+    # Convention: full sprites → images/<subdir>/<name>_<pose>.png
+    # Side portraits → images/<subdir>/<name>_<pose>_side.png
+    # Default subdir is "characters"; "" means images/ directly.
     SIDE_SUFFIX = "_side"
+    DEFAULT_IMAGES_SUBDIR = "characters"
 
-    def __init__(self, project: Path):
+    def __init__(self, project: Path, images_subdir: str = DEFAULT_IMAGES_SUBDIR):
         self.project = Path(project)
+        # Normalise once: "characters", "foo/bar", or "" (images/ directly).
+        self.images_subdir = str(images_subdir or "").strip().strip("/")
+
+    def _image_path(self, filename: str) -> str:
+        if self.images_subdir:
+            return f"images/{self.images_subdir}/{filename}"
+        return f"images/{filename}"
 
     @staticmethod
     def side_filename(character_name: str, pose: str) -> str:
         return f"{character_name}_{pose}{RenPyFormatter.SIDE_SUFFIX}.png"
 
-    @staticmethod
-    def side_image_path(character_name: str, pose: str) -> str:
-        return (
-            f"images/characters/"
-            f"{RenPyFormatter.side_filename(character_name, pose)}"
+    def side_image_path(self, character_name: str, pose: str) -> str:
+        return self._image_path(
+            self.side_filename(character_name, pose)
         )
 
     def resize_for_renpy(
         self,
         image_path: Path,
-        max_width: int,
-        max_height: int,
+        max_width: Optional[int] = None,
+        max_height: Optional[int] = None,
     ) -> None:
         """Shrink a sprite in place to fit within max dimensions.
 
-        Aspect ratio is preserved (thumbnail semantics: never upscales).
+        Either bound may be given alone — the other dimension is then
+        unconstrained (aspect ratio is still preserved; never upscales).
         720p Ren'Py projects typically want sprites no taller than 720px.
         """
+        if max_width is None and max_height is None:
+            return
         from PIL import Image
 
         img = Image.open(image_path)
-        img.thumbnail((max_width, max_height), Image.Resampling.LANCZOS)
+        # PIL thumbnail needs a concrete bound per axis; use a huge value
+        # for the unconstrained one so it never binds.
+        bound = (
+            max_width if max_width is not None else 10**9,
+            max_height if max_height is not None else 10**9,
+        )
+        img.thumbnail(bound, Image.Resampling.LANCZOS)
         img.save(image_path, "PNG")
 
     def crop_side_portrait(
@@ -85,7 +101,7 @@ class RenPyFormatter:
         optionally resizing to fit the given bounds first."""
         formatted = []
         for i, path in enumerate(image_paths):
-            if max_width and max_height:
+            if max_width or max_height:
                 self.resize_for_renpy(path, max_width, max_height)
             pose = poses[i] if i < len(poses) else f"pose_{i}"
             formatted.append((path, f"{character_name}_{pose}.png"))
@@ -150,6 +166,11 @@ class RenPyFormatter:
             char_args.append(f'color="{color}"')
         if side_image:
             char_args.append(f'image="{character_name}"')
+        if not poses:
+            raise ValueError(
+                "script_block needs at least one pose — empty poses are "
+                "rejected at config load; this is a defence-in-depth check."
+            )
 
         lines = [
             f"# --- matcha: {character_name} (generated) ---",
@@ -163,13 +184,13 @@ class RenPyFormatter:
                 default = " default" if i == 0 else ""
                 lines.append(
                     f"        attribute {pose}{default} "
-                    f"\"images/characters/{character_name}_{pose}.png\""
+                    f"\"{self._image_path(f'{character_name}_{pose}.png')}\""
                 )
         else:
             for pose in poses:
                 lines.append(
                     f"image {character_name} {pose} = "
-                    f"\"images/characters/{character_name}_{pose}.png\""
+                    f"\"{self._image_path(f'{character_name}_{pose}.png')}\""
                 )
 
         if side_image:

@@ -98,7 +98,7 @@ output. Matcha defaults keep you safe; **do not turn them on** locally:
 | `consistency_denoise` | `1.0` (off) | Below `1.0` → glitched frames — leave off |
 | `ip_adapter_weight` | `0` (off) | IPA → noise/corruption on MPS — leave off. **Not** the same-face path. |
 | LoRA clip strength | forced `0` by Matcha | Non-zero clip → half-static PNGs |
-| `--backend vnccs` | opt-in | Same-face lock = **Character Cloner** from a sandbox `--reference`. Requires VNCCS + Utils + CUDA-ish companions. **Fails preflight on MPS** unless `--vnccs-allow-mps`. Not txt2img. |
+| `--backend vnccs` | opt-in, **EXPERIMENTAL** | Same-face lock = **Character Cloner** from a sandbox `--reference`. Requires VNCCS + Utils + CUDA-ish companions. **Fails preflight on MPS** unless `--vnccs-allow-mps`. Not txt2img. **No successful live run has been recorded as of 2026-12-10** — it is unproven, not the working lock yet. |
 
 Start ComfyUI with these flags (adjust the path if your install is not
 `~/ComfyUI`). **Do not** pass `--force-fp16` — it produces solid black PNGs:
@@ -131,6 +131,16 @@ kill an in-flight pose. If a run dies mid-batch, already-accepted PNGs stay
 on disk (see **Partial runs** below).
 
 ## Same-face lock = VNCCS Character Cloner (not prompt+seed)
+
+> **EXPERIMENTAL (2026-12-10): `--backend vnccs` has no recorded
+> successful live run.** It was built from the VNCCS 3.0 wiki node map and
+> has never produced viewable sprites on any GPU in this repo — no CUDA
+> ComfyUI was available to test against, and it fails preflight on Apple
+> Silicon MPS by design. Do not present it as the working same-face lock
+> until one real CUDA run produces viewable sprites. A Step 2 clothes-graph
+> failure now fails loudly instead of silently returning Step 1 images.
+> Until then, the honest same-face story is: prompt+seed is not a lock,
+> and the lock itself is unproven.
 
 [VNCCS](https://github.com/AHEKOT/ComfyUI_VNCCS) (MIT) is the character
 consistency engine. Matcha does **not** compete with it on generation —

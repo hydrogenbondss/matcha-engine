@@ -26,6 +26,15 @@ https://github.com/AHEKOT/ComfyUI_VNCCS/wiki/Workflows-Overview
 https://github.com/AHEKOT/ComfyUI_VNCCS/wiki/Technical-Workflow-Node-Map
 https://github.com/AHEKOT/ComfyUI_VNCCS/wiki/Installation-and-Updates
 https://github.com/AHEKOT/ComfyUI_VNCCS_Utils
+
+Status: EXPERIMENTAL (2026-12-10). No successful live VNCCS run has been
+recorded anywhere in this repo — no CUDA ComfyUI was available to test
+against, and the backend fails preflight on Apple Silicon MPS by design.
+Treat --backend vnccs as unproven until one real run produces viewable
+sprites on a CUDA box. In particular the Step 2 clothes graph and the
+stick-figure pose plates injected into Pose Studio are unverified
+assumptions. A Step 2 failure now raises instead of silently returning
+Step 1 images (see generate_pose).
 """
 
 from __future__ import annotations
@@ -73,6 +82,16 @@ ID_CLOTHES_DESIGNER = "753"
 ID_CLOTHES_POSE = "728"
 ID_CLOTHES_GENERATOR = "751"
 
+# Shown whenever --backend vnccs is used: this backend is unproven.
+# Do not present it as the working same-face lock until a live run exists.
+VNCCS_EXPERIMENTAL_WARNING = """\
+EXPERIMENTAL: --backend vnccs has no recorded successful live run
+(as of 2026-12-10). It was built from the VNCCS 3.0 wiki node map and
+has never produced viewable sprites on any GPU in this repo. It fails
+preflight on Apple Silicon MPS by design — use a CUDA ComfyUI. If the
+Step 2 clothes graph fails, the run now fails loudly instead of
+silently returning Step 1 images.
+"""
 # Always required for any VNCCS queue.
 CORE_VNCCS_NODES = (NODE_CONTROL_CENTER,)
 REQUIRED_VNCCS_UTILS_NODES = (NODE_POSE_STUDIO,)
@@ -617,8 +636,17 @@ def generate_pose(
     seed: int,
     clone_filename: Optional[str] = None,
     include_clothes: bool = False,
+    on_progress=None,
+    wait_timeout: Optional[float] = None,
 ) -> list[bytes]:
-    """Queue the VNCCS graph for one pose. Does not enable IPA or img2img."""
+    """Queue the VNCCS graph for one pose. Does not enable IPA or img2img.
+
+    Step 2 (clothes) failure is LOUD: if the clothes graph errors or
+    produces no images, this raises GenerationError instead of silently
+    returning the Step 1 (unclothed/base) images — returning those with
+    exit code 0 previously told the user clothes had run when they had
+    not. Callers that want Step 1 only should pass include_clothes=False.
+    """
     outfit = cfg.outfit_for(pose)
     if clone_filename:
         step1 = build_step1_cloner_prompt(
@@ -628,16 +656,31 @@ def generate_pose(
         step1 = build_step1_creator_prompt(
             cfg, pose, seed=seed, outfit=outfit
         )
-    images = generator.generate_workflow(step1)
+    images = generator.generate_workflow(
+        step1, on_progress=on_progress, wait_timeout=wait_timeout
+    )
     if include_clothes and outfit:
         try:
             clothed = generator.generate_workflow(
-                build_step2_clothes_prompt(cfg, pose, outfit)
+                build_step2_clothes_prompt(cfg, pose, outfit),
+                on_progress=on_progress,
+                wait_timeout=wait_timeout,
             )
-            if clothed:
-                return clothed
-        except GenerationError:
-            # Step 2 needs Naked sprites on disk from Step 1. Keep Step 1
-            # frames rather than pretending clothes ran.
-            return images
+        except GenerationError as e:
+            raise GenerationError(
+                f"VNCCS Step 2 (clothes) failed for pose {pose!r} "
+                f"(outfit {outfit!r}): {e}. Step 1 images were generated "
+                "but are NOT returned — the requested clothed sprites "
+                "do not exist. Fix the ClothesDesigner / "
+                "VNCCS_ClothesGenerator setup, or re-run without the "
+                "clothes step."
+            ) from e
+        if not clothed:
+            raise GenerationError(
+                f"VNCCS Step 2 (clothes) produced no images for pose "
+                f"{pose!r} (outfit {outfit!r}). Step 1 images were "
+                "generated but are NOT returned — the requested clothed "
+                "sprites do not exist."
+            )
+        return clothed
     return images

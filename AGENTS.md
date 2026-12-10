@@ -5,12 +5,16 @@ config into a consistent sprite set (via ComfyUI + Stable Diffusion) and
 deploys the results into a Ren'Py project. See `README.md` for usage and
 `STRATEGY.md` for positioning. Progress lives in `TIMELINE.md`.
 
-## Repo layout caveat
+## Repo layout
 
-- The `main` branch may still be a stub (only `README.md`). The application
-  code lives on feature branches — currently
-  `cursor/setup-dev-environment-c8f9` (PR #2) is the branch to work on.
-- If `main` looks empty, check out the PR branch before developing.
+- `main` is the real, current branch — the application code lives here
+  (HEAD 2026-11-15 at last check). Do **not** check out old feature
+  branches: the earlier note claiming `main` was a stub and code lived
+  on `cursor/setup-dev-environment-c8f9` (PR #2) was wrong and that
+  branch is dead.
+- P0 fixes (2026-12-10, local only, unmerged): VNCCS marked
+  experimental, deploy-path bugs fixed, ComfyUI timeouts/progress,
+  friendly YAML errors. See `~/workspace/matcha-audit/p0-fixes-2026-12-10.md`.
 
 ## Local / Cloud environment
 
@@ -28,8 +32,8 @@ deploys the results into a Ren'Py project. See `README.md` for usage and
 ### Test / run
 
 - Tests: `.venv/bin/python -m pytest tests/` — fully mocked, no ComfyUI or
-  GPU needed. This is the primary correctness signal (25 tests as of
-  2026-07-22).
+  GPU needed. This is the primary correctness signal (151 tests as of
+  2026-12-10, after the P0 fixes).
 - Run the CLI: `matcha init <name>` scaffolds a project; `matcha character
   <config.yaml> [--dry-run] [--deploy --project <renpy-dir>]` runs the
   pipeline. Opt-in Ren'Py scaffolding: `--layered`, `--side-image`.
