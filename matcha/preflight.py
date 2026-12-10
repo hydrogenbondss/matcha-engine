@@ -20,6 +20,9 @@ from matcha.vnccs import (
     INSTALL_HINT,
     MPS_VNCCS_HINT,
     REQUIRED_VNCCS_UTILS_NODES,
+    SEEDVR2_DOWNLOAD_HINT,
+    SEEDVR2_UPSCALER_FILE,
+    SEEDVR2_VAE_FILE,
     VNCCSStatus,
 )
 
@@ -166,6 +169,56 @@ def validate_models(
             )
 
 
+class SeedVR2Status:
+    """Result of validate_seedvr2: what the server lists, if it lists it."""
+
+    def __init__(self, ok: bool, missing: list[str], unknown: bool):
+        self.ok = ok
+        self.missing = missing
+        self.unknown = unknown
+
+
+def validate_seedvr2(server_address: str) -> SeedVR2Status:
+    """Raise PreflightError unless the SeedVR2 upscaler files are on the
+    ComfyUI server — or return unknown when the server cannot be asked.
+
+    VNCCS 3.4.5's Character Cloner hardcodes the SeedVR2 upscaler
+    (seedvr2_3b_fp8_e4m3fn.safetensors in models/diffusion_models, plus
+    ema_vae_fp16.safetensors in models/vae), but the Control Center does
+    not offer SeedVR and it does not auto-download headlessly. On the
+    Dec 11 RunPod re-test the first run failed 0/3 on exactly this.
+    The files are listed by the core UNETLoader (unet_name) and
+    VAELoader (vae_name) nodes via /object_info — if a server does not
+    register those loaders, Matcha cannot verify the files over the API
+    and returns unknown=True instead of failing (the CLI warns, and
+    `matcha vnccs-setup --comfyui-dir` checks the files on disk).
+    Only a *listed* absence is an error: a missing file in a present
+    list raises with the exact download instructions.
+    """
+    missing: list[str] = []
+    unknown = False
+    checks = (
+        ("UNETLoader", "unet_name", SEEDVR2_UPSCALER_FILE),
+        ("VAELoader", "vae_name", SEEDVR2_VAE_FILE),
+    )
+    for node, field, filename in checks:
+        info = _object_info(server_address, node)
+        listed = _available(info, node, field)
+        if node not in info:
+            unknown = True
+            continue
+        if filename not in listed:
+            missing.append(filename)
+    if missing:
+        raise PreflightError(
+            "VNCCS SeedVR2 upscaler files missing on the ComfyUI server: "
+            + ", ".join(missing)
+            + ".\n"
+            + SEEDVR2_DOWNLOAD_HINT
+        )
+    return SeedVR2Status(ok=not unknown, missing=[], unknown=unknown)
+
+
 def validate_vnccs(
     server_address: str,
     *,
@@ -176,8 +229,10 @@ def validate_vnccs(
 
     Same-face lock is Character Cloner (require_cloner=True). Text-only
     Character Creator is fallback. Does not fall back to prompt+seed.
-    On MPS, fail clearly unless allow_mps — VNCCS 3.0's GGUF / Impact /
+    On MPS, fail clearly unless allow_mps — VNCCS 3.4's QI2 / Impact /
     SAM stack is CUDA-oriented. That failure is still VNCCS, not txt2img.
+    PoseStudio is no longer a preflight requirement: the headless path
+    feeds pose plates straight to the generator as images (3.4.5).
     """
     stats = fetch_system_stats(server_address)
     kind = device_kind(stats)

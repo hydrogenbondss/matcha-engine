@@ -98,7 +98,7 @@ output. Matcha defaults keep you safe; **do not turn them on** locally:
 | `consistency_denoise` | `1.0` (off) | Below `1.0` → glitched frames — leave off |
 | `ip_adapter_weight` | `0` (off) | IPA → noise/corruption on MPS — leave off. **Not** the same-face path. |
 | LoRA clip strength | forced `0` by Matcha | Non-zero clip → half-static PNGs |
-| `--backend vnccs` | opt-in, **EXPERIMENTAL** | Same-face lock = **Character Cloner** from a sandbox `--reference`. Requires VNCCS + Utils + CUDA-ish companions. **Fails preflight on MPS** unless `--vnccs-allow-mps`. Not txt2img. **This 3.0 graph has no successful live run of its own** (Dec 10 run failed at PoseStudio); the Dec 11 live pass (3/3 poses + 1 clothes pose, RunPod RTX 4090) used the 3.4.5 bypass in PR #7. |
+| `--backend vnccs` | opt-in, **EXPERIMENTAL** | Same-face lock = **Character Cloner** from a sandbox `--reference`. Requires VNCCS + Utils + CUDA-ish companions. **Fails preflight on MPS** unless `--vnccs-allow-mps`. Not txt2img. **Live re-test passed 3/3 poses + 1 clothes pose on RunPod RTX 4090, 2026-12-11** — proven for that case, still one character on one CUDA box. |
 
 Start ComfyUI with these flags (adjust the path if your install is not
 `~/ComfyUI`). **Do not** pass `--force-fp16` — it produces solid black PNGs:
@@ -132,20 +132,41 @@ on disk (see **Partial runs** below).
 
 ## Same-face lock = VNCCS Character Cloner (not prompt+seed)
 
-> **EXPERIMENTAL (2026-12-10): `--backend vnccs` in this 3.0 form has
-> no successful live run of its own.** It was built from the VNCCS 3.0
-> wiki node map; the Dec 10 RunPod run failed at PoseStudio live capture,
-> and it fails preflight on Apple Silicon MPS by design. The Dec 11
-> re-test passed 3/3 poses + 1 clothes pose on a RunPod RTX 4090 using
-> the 3.4.5 bypass in PR #7, which supersedes this code. Do not present
-> this 3.0 form as the working same-face lock. A Step 2 clothes-graph
-> failure now fails loudly instead of silently returning Step 1 images.
-> Until the 3.4.5 fix lands, the honest same-face story is: prompt+seed
-> is not a lock, and the lock itself is unproven in this form.
+> **EXPERIMENTAL (2026-12-11): `--backend vnccs` passed its first live
+> re-test** — 3/3 poses (neutral/warm/crossed_arms) + 1 clothes pose
+> (relaxed/home_henley) on a RunPod RTX 4090, Kite's face consistent,
+> poses following the stick-figure plate, registered config unchanged.
+> That is one character on one CUDA box, so it is proven for that case,
+> not yet the general working lock. It fails preflight on Apple Silicon
+> MPS by design. A Step 2 clothes-graph failure now fails loudly
+> instead of silently returning Step 1 images.
+>
+> **VNCCS 3.4.5 headless change:** `VNCCS_PoseStudio` is UI-only — under
+> the API it always demands a live browser capture and raises
+> ("Live capture timed out; old captures cannot be used") before reading
+> any supplied pose data. Matcha therefore does **not** queue PoseStudio
+> or PoseManager: it uploads a stick-figure pose plate and feeds it
+> straight into the generator as a plain image, with the lighting prompt
+> as a literal string. The Dec 11 re-test settled the open question:
+> the generator does follow the stick-figure plate (crossed_arms is
+> clearly crossed). Control Center now selects
+> Qwen Image 2.1 INT8 ConvRot (QI2); the old GGUF Qwen-Image-Edit-2511
+> model is rejected by Control Center 3.4.5.
+>
+> **Fresh-pod setup:** a new ComfyUI + VNCCS 3.4.5 install is missing
+> two things the re-test tripped over. Run `matcha vnccs-setup
+> <config.yaml> --comfyui-dir <ComfyUI root>` before a first run: it
+> checks the SeedVR2 upscaler files the Cloner hardcodes
+> (`seedvr2_3b_fp8_e4m3fn.safetensors` in `models/diffusion_models/`,
+> `ema_vae_fp16.safetensors` in `models/vae/` — Control Center does not
+> offer them) and creates the costume for every outfit family in the
+> YAML (Step 2 fails if the costume does not exist). Preflight also
+> checks the SeedVR2 files via the API and fails loudly if they are
+> listed as absent.
 
 [VNCCS](https://github.com/AHEKOT/ComfyUI_VNCCS) (MIT) is the character
 consistency engine. Matcha does **not** compete with it on generation —
-`--backend vnccs` queues their shipped 3.0 graph via the same ComfyUI
+`--backend vnccs` queues their shipped 3.4 graph via the same ComfyUI
 `/prompt` API.
 
 **The lock is Character Cloner from an existing approved sprite**, not
@@ -201,14 +222,15 @@ default backend — trusted first success stays txt2img until you pass
 
 ### Apple Silicon / MPS — VNCCS is not txt2img
 
-VNCCS 3.0's Control Center default is **Qwen-Image-Edit GGUF** plus
-Impact / FaceDetailer / SAM companions. Those are CUDA-oriented. On a
-ComfyUI device whose `/system_stats` type or name contains `mps` /
-`metal`, `--backend vnccs` **fails preflight** with that explanation.
+VNCCS 3.4's Control Center default is **Qwen Image 2.1 INT8 ConvRot**
+(QI2) plus Impact / FaceDetailer / SAM companions. Those are
+CUDA-oriented. On a ComfyUI device whose `/system_stats` type or name
+contains `mps` / `metal`, `--backend vnccs` **fails preflight** with that
+explanation.
 
 That failure is still the VNCCS path. Matcha will **not** silently run
 KSampler txt2img and call it VNCCS. `--vnccs-allow-mps` queues the real
-Cloner / Creator nodes anyway (still not txt2img; GGUF / Impact / SAM
+Cloner / Creator nodes anyway (still not txt2img; QI2 / Impact / SAM
 may still fail at runtime).
 
 On a typical Mac MPS dev box ComfyUI lives at `~/ComfyUI` — and if it has
@@ -220,11 +242,14 @@ IP-Adapter stays off. A CUDA ComfyUI is the honest same-face machine.
 ComfyUI Manager (easiest):
 
 1. Search and install **VNCCS - Visual Novel Character Creation Suite**
-2. Search and install **VNCCS Utils** (Pose Studio lives here)
-3. Restart ComfyUI
-4. Open a VNCCS 3.0 workflow. In **Control Center**, download the
-   recommended Qwen-Image-Edit GGUF + helper LoRAs (Pose Studio QIE,
-   Clothes Core, …). Wiki: [Installation-and-Updates](https://github.com/AHEKOT/ComfyUI_VNCCS/wiki/Installation-and-Updates)
+2. Restart ComfyUI
+3. Open a VNCCS 3.4 workflow. In **Control Center**, download the
+   recommended Qwen Image 2.1 INT8 model + helper LoRAs (Pose Studio QI2,
+   Clothes Core QI2, …). Wiki: [Installation-and-Updates](https://github.com/AHEKOT/ComfyUI_VNCCS/wiki/Installation-and-Updates)
+
+   VNCCS Utils is optional for Matcha's headless path — Pose Studio
+   lives there, but Matcha does not queue it (UI-only in 3.4.5). Install
+   it only if you also want the UI workflow with live 3D captures.
 
 Manual:
 
@@ -235,11 +260,13 @@ git clone https://github.com/AHEKOT/ComfyUI_VNCCS_Utils
 # restart ComfyUI, then use Control Center to pull models
 ```
 
-Honest limits: VNCCS 3.0 is UI-heavy (`widget_data` / Pose Studio WebGL).
-Matcha fills their widgets from YAML (identity + pose + outfit families)
-and injects headless pose plates so Pose Studio can emit IMAGE without a
-browser tab. Keep the ComfyUI tab open if you want their 3D captures.
-Control Center models are **Qwen-Image-Edit**, not the YAML Anything V5
+Honest limits: VNCCS 3.4 is UI-heavy in its shipped workflows
+(`widget_data` / Pose Studio WebGL). Matcha fills their widgets from
+YAML (identity + pose + outfit families) and uploads headless pose
+plates straight into the generator as images, so no browser tab is
+needed. The UI path still needs an open ComfyUI tab for its 3D
+captures; Matcha's headless path does not use it. Control Center
+models are **Qwen Image 2.1 INT8**, not the YAML Anything V5
 checkpoint — that checkpoint is only used for the Character Creator
 preview (`generation_mode: illustrious`). Default `--backend txt2img`
 /`--lora none` stays the trusted 512 first-success path.

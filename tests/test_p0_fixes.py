@@ -224,6 +224,7 @@ def _vnccs_cfg():
 class TestVnccsStep2LoudFailure:
     def test_step2_error_raises_not_silent_step1(self):
         gen = mock.MagicMock()
+        gen.upload_image.return_value = "uploaded_pose.png"
         gen.generate_workflow.side_effect = [
             [b"step1"],
             GenerationError("clothes node failed"),
@@ -233,18 +234,25 @@ class TestVnccsStep2LoudFailure:
 
     def test_step2_empty_output_raises(self):
         gen = mock.MagicMock()
+        gen.upload_image.return_value = "uploaded_pose.png"
         gen.generate_workflow.side_effect = [[b"step1"], []]
         with pytest.raises(GenerationError, match="Step 2.*no images"):
             vnccs.generate_pose(gen, _vnccs_cfg(), "idle", seed=1, include_clothes=True)
 
     def test_step2_success_returns_clothed(self):
         gen = mock.MagicMock()
+        gen.upload_image.return_value = "uploaded_pose.png"
         gen.generate_workflow.side_effect = [[b"step1"], [b"clothed"]]
         out = vnccs.generate_pose(gen, _vnccs_cfg(), "idle", seed=1, include_clothes=True)
         assert out == [b"clothed"]
+        # Same uploaded pose plate feeds Step 1 and Step 2.
+        assert gen.upload_image.call_count == 1
+        step2_wf = gen.generate_workflow.call_args_list[1].args[0]
+        assert step2_wf["728"]["inputs"]["image"] == "uploaded_pose.png"
 
     def test_step1_only_when_clothes_not_requested(self):
         gen = mock.MagicMock()
+        gen.upload_image.return_value = "uploaded_pose.png"
         gen.generate_workflow.return_value = [b"step1"]
         out = vnccs.generate_pose(gen, _vnccs_cfg(), "idle", seed=1, include_clothes=False)
         assert out == [b"step1"]
